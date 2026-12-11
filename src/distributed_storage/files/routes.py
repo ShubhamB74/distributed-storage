@@ -3,13 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from distributed_storage.api.dependencies import (
-    DEV_ONLY_HEADER,
-    DEV_ONLY_VALUE,
-    SessionDep,
-    SettingsDep,
-    require_dev_plaintext,
-)
+from distributed_storage.api.dependencies import SessionDep, SettingsDep
 from distributed_storage.api.errors import ApiError
 from distributed_storage.audit.service import AuditService
 from distributed_storage.auth.dependencies import PrincipalDep
@@ -24,11 +18,7 @@ from distributed_storage.files.service import FileService
 from distributed_storage.storage.base import StorageNode
 from distributed_storage.storage.registry import NodeHealthTracker
 
-router = APIRouter(
-    prefix="/v1/files",
-    tags=["files (development-only plaintext)"],
-    dependencies=[Depends(require_dev_plaintext)],
-)
+router = APIRouter(prefix="/v1/files", tags=["files"])
 
 
 def get_file_service(request: Request, session: SessionDep, settings: SettingsDep) -> FileService:
@@ -98,6 +88,5 @@ async def get_content(
         headers={
             "X-Content-SHA256": result.sha256_hex,
             "Cache-Control": "no-store",
-            DEV_ONLY_HEADER: DEV_ONLY_VALUE,
         },
     )

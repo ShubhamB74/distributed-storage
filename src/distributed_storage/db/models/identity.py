@@ -27,6 +27,13 @@ class User(Base):
         CheckConstraint("email = lower(btrim(email)) AND email <> ''", name="email_normalized"),
         CheckConstraint("status IN ('active', 'disabled')", name="status_valid"),
         CheckConstraint("failed_login_count >= 0", name="failed_login_count_nonneg"),
+        CheckConstraint(
+            "auth_scheme <> 'argon2id-hkdf-v1' OR ("
+            "kdf_salt IS NOT NULL AND octet_length(kdf_salt) = 16 "
+            "AND kdf_time_cost >= 1 AND kdf_memory_kib >= 8 AND kdf_parallelism >= 1 "
+            "AND wrapped_account_key IS NOT NULL AND octet_length(wrapped_account_key) = 61)",
+            name="hkdf_scheme_has_key_material",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -38,6 +45,13 @@ class User(Base):
     status: Mapped[str] = mapped_column(Text, server_default=text("'active'"))
     failed_login_count: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Client-chosen KDF parameters and the account key sealed under the password-derived KEK
+    # (D19). NULL only for legacy Phase 1 accounts, which are disabled by migration 0003.
+    kdf_salt: Mapped[bytes | None] = mapped_column(LargeBinary)
+    kdf_time_cost: Mapped[int | None] = mapped_column(Integer)
+    kdf_memory_kib: Mapped[int | None] = mapped_column(Integer)
+    kdf_parallelism: Mapped[int | None] = mapped_column(Integer)
+    wrapped_account_key: Mapped[bytes | None] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

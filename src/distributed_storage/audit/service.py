@@ -24,6 +24,7 @@ class AuditAction:
     USER_REGISTERED = "user.registered"
     AUTH_LOGIN = "auth.login"
     AUTH_LOGOUT = "auth.logout"
+    AUTH_PASSWORD_CHANGED = "auth.password_changed"
     DEVICE_REVOKED = "device.revoked"
     FILE_CREATED = "file.created"
     FILE_CONTENT_STORED = "file.content_stored"

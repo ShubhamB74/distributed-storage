@@ -1,0 +1,15 @@
+# Blob storage for the API container. Compose merges this file automatically.
+# User registration stays OFF unless enabled in .env (DISTRIBUTED_STORAGE_ALLOW_REGISTRATION).
+# DISTRIBUTED_STORAGE_KDF_FAKE_SALT_KEY is optional in development (a random per-process key is
+# used) and REQUIRED when DISTRIBUTED_STORAGE_ENV=prod.
+services:
+  api:
+    environment:
+      DISTRIBUTED_STORAGE_BLOB_ROOT: /var/lib/distributed_storage/blobs
+      DISTRIBUTED_STORAGE_ALLOW_REGISTRATION: ${DISTRIBUTED_STORAGE_ALLOW_REGISTRATION:-false}
+      DISTRIBUTED_STORAGE_KDF_FAKE_SALT_KEY: ${DISTRIBUTED_STORAGE_KDF_FAKE_SALT_KEY:-}
+    volumes:
+      - blobs:/var/lib/distributed_storage/blobs
+
+volumes:
+  blobs:

@@ -21,9 +21,10 @@ from sqlalchemy.engine import URL
 ENV_PREFIX = "DISTRIBUTED_STORAGE_"
 
 # Fields that may be loaded from a file referenced by DISTRIBUTED_STORAGE_<FIELD>_FILE.
-FILE_SECRET_FIELDS: tuple[str, ...] = ("db_password",)
+FILE_SECRET_FIELDS: tuple[str, ...] = ("db_password", "kdf_fake_salt_key")
 
 MIN_PROD_DB_PASSWORD_LENGTH = 16
+MIN_PROD_FAKE_SALT_KEY_LENGTH = 32
 
 
 class Environment(StrEnum):
@@ -80,8 +81,17 @@ class Settings(BaseSettings):
     argon2_memory_cost_kib: int = Field(default=65536, ge=8)
     argon2_parallelism: int = Field(default=4, ge=1)
 
-    # Storage (D14, D15, D18). The only upload path in Phase 1 is development-only plaintext.
-    allow_dev_plaintext_upload: bool = False
+    # Account-key derivation (D19, D24). The server never runs the KDF: it stores the client's
+    # parameters, enforces floors, and answers unknown accounts with deterministic fake values.
+    kdf_fake_salt_key: SecretStr | None = None
+    kdf_min_time_cost: int = Field(default=2, ge=1)
+    kdf_min_memory_kib: int = Field(default=19456, ge=8)
+    kdf_min_parallelism: int = Field(default=1, ge=1)
+    kdf_default_time_cost: int = Field(default=3, ge=1)
+    kdf_default_memory_kib: int = Field(default=65536, ge=8)
+    kdf_default_parallelism: int = Field(default=4, ge=1)
+
+    # Storage (D14, D15, D18).
     max_upload_bytes: int = Field(default=4 * 1024 * 1024, ge=1, le=64 * 1024 * 1024)
     blob_root: Path = Path("data/blobs")
     local_node_name: str = Field(default="local-1", min_length=1, max_length=64)
@@ -109,12 +119,27 @@ class Settings(BaseSettings):
                 raise ValueError(f"cannot read the secret file referenced by {file_var}") from exc
         return merged
 
+    @field_validator("kdf_fake_salt_key", mode="before")
+    @classmethod
+    def _empty_fake_salt_key_is_unset(cls, value: Any) -> Any:
+        return None if value == "" else value
+
     @field_validator("db_password")
     @classmethod
     def _password_not_empty(cls, value: SecretStr) -> SecretStr:
         if not value.get_secret_value():
             raise ValueError("must not be empty")
         return value
+
+    @model_validator(mode="after")
+    def _kdf_defaults_meet_the_floors(self) -> Self:
+        if (
+            self.kdf_default_time_cost < self.kdf_min_time_cost
+            or self.kdf_default_memory_kib < self.kdf_min_memory_kib
+            or self.kdf_default_parallelism < self.kdf_min_parallelism
+        ):
+            raise ValueError("kdf default parameters must meet the kdf minimums")
+        return self
 
     @model_validator(mode="after")
     def _node_thresholds_are_ordered(self) -> Self:
@@ -125,8 +150,14 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _production_guards(self) -> Self:
         if self.env is Environment.PROD:
-            if self.allow_dev_plaintext_upload:
-                raise ValueError("allow_dev_plaintext_upload must be disabled in prod")
+            if (
+                self.kdf_fake_salt_key is None
+                or len(self.kdf_fake_salt_key.get_secret_value()) < MIN_PROD_FAKE_SALT_KEY_LENGTH
+            ):
+                raise ValueError(
+                    f"kdf_fake_salt_key must be set (at least {MIN_PROD_FAKE_SALT_KEY_LENGTH} "
+                    "characters) in prod"
+                )
             if self.db_echo:
                 raise ValueError("db_echo must be disabled in prod")
             if self.log_level is LogLevel.DEBUG:

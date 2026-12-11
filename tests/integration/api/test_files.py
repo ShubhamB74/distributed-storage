@@ -1,22 +1,13 @@
 import base64
 import hashlib
-import json
 import uuid
 
-from tests.integration.api.conftest import ApiFactory
-from tests.integration.api.helpers import Api, FlakyNode, envelope
-
-
-async def test_file_endpoints_are_hidden_unless_the_dev_flag_is_on(api_factory: ApiFactory) -> None:
-    async with api_factory(allow_dev_plaintext_upload=False) as api:
-        token = await api.user_token()
-        response = await api.create_file(token, 10)
-    assert response.status_code == 404
+from tests.integration.api.helpers import Api, FlakyNode, dummy_sealed
 
 
 async def test_upload_then_download_is_byte_identical_and_verified(api: Api) -> None:
     token = await api.user_token()
-    data = bytes(range(256)) * 40
+    data = bytes(range(256)) * 40  # opaque to the server: treated as ciphertext
     file_id, version_id = await api.upload(token, data)
 
     response = await api.client.get(
@@ -26,7 +17,6 @@ async def test_upload_then_download_is_byte_identical_and_verified(api: Api) -> 
     assert response.content == data
     assert response.headers["x-content-sha256"] == hashlib.sha256(data).hexdigest()
     assert response.headers["cache-control"] == "no-store"
-    assert response.headers["x-development-only"] == "plaintext-storage"
 
     version = await api.sql("SELECT state, committed_at FROM file_versions")
     assert version[0][0] == "committed"
@@ -39,14 +29,49 @@ async def test_upload_then_download_is_byte_identical_and_verified(api: Api) -> 
     assert str(current[0][0]) == version_id
 
 
-async def test_metadata_round_trips_as_an_opaque_envelope(api: Api) -> None:
+async def test_client_chosen_ids_and_opaque_fields_round_trip_unchanged(api: Api) -> None:
     token = await api.user_token()
-    file_id, _ = await api.upload(token, b"hello", name="report.pdf")
+    file_id, version_id = uuid.uuid4(), uuid.uuid4()
+    envelope, wrapped = dummy_sealed(77), dummy_sealed(61)
+    created = await api.create_file(
+        token,
+        5,
+        file_id=file_id,
+        version_id=version_id,
+        envelope=envelope,
+        wrapped_file_key=wrapped,
+    )
+    assert created.status_code == 201
+    assert created.json()["file_id"] == str(file_id)
     body = (await api.client.get(f"/v1/files/{file_id}", headers=api.auth(token))).json()
-    assert len(body["versions"]) == 1
     version = body["versions"][0]
-    assert version["state"] == "committed"
-    assert json.loads(base64.b64decode(version["metadata_envelope"])) == {"name": "report.pdf"}
+    assert version["id"] == str(version_id)
+    assert version["metadata_format"] == "enc-v1"
+    assert base64.b64decode(version["metadata_envelope"]) == envelope
+    assert base64.b64decode(version["wrapped_file_key"]) == wrapped
+
+
+async def test_ids_cannot_be_reused(api: Api) -> None:
+    alice = await api.user_token("alice")
+    bob = await api.user_token("bob")
+    file_id, version_id = uuid.uuid4(), uuid.uuid4()
+    assert (
+        await api.create_file(alice, 5, file_id=file_id, version_id=version_id)
+    ).status_code == 201
+    again = await api.create_file(bob, 5, file_id=file_id)
+    assert again.status_code == 409
+    assert again.json()["error"]["code"] == "id_conflict"
+    reused_version = await api.create_file(alice, 5, version_id=version_id)
+    assert reused_version.status_code == 409
+    assert (await api.sql("SELECT count(*) FROM files"))[0][0] == 1
+
+
+async def test_plaintext_metadata_formats_are_no_longer_accepted(api: Api) -> None:
+    token = await api.user_token()
+    payload = api.create_payload(5)
+    payload["metadata_format"] = "dev-plain-v0"
+    response = await api.client.post("/v1/files", headers=api.auth(token), json=payload)
+    assert response.status_code == 422
 
 
 async def test_repeating_the_same_upload_is_idempotent_but_different_bytes_conflict(
@@ -64,8 +89,7 @@ async def test_repeating_the_same_upload_is_idempotent_but_different_bytes_confl
     assert again.json()["idempotent"] is True
     assert different.status_code == 409
     assert different.json()["error"]["code"] == "content_conflict"
-    download = await api.client.get(path, headers=api.auth(token))
-    assert download.content == b"abcdef"
+    assert (await api.client.get(path, headers=api.auth(token))).content == b"abcdef"
 
 
 async def test_size_limits_and_mismatches(api: Api) -> None:
@@ -81,23 +105,20 @@ async def test_size_limits_and_mismatches(api: Api) -> None:
 
 async def test_the_metadata_envelope_is_capped(api: Api) -> None:
     token = await api.user_token()
-    response = await api.client.post(
-        "/v1/files",
-        headers=api.auth(token),
-        json={
-            "metadata_format": "dev-plain-v0",
-            "metadata_envelope": base64.b64encode(b"x" * 65537).decode(),
-            "size_bytes": 5,
-        },
-    )
-    assert response.status_code == 422
-    assert (await api.create_file(token, 5)).status_code == 201
+    too_big = await api.create_file(token, 5, envelope=dummy_sealed(65537))
+    assert too_big.status_code == 422
+    assert (await api.create_file(token, 5, envelope=dummy_sealed(65536))).status_code == 201
+
+
+async def test_a_malformed_wrapped_file_key_is_rejected(api: Api) -> None:
+    token = await api.user_token()
+    assert (await api.create_file(token, 5, wrapped_file_key=dummy_sealed(60))).status_code == 422
 
 
 async def test_files_are_invisible_to_other_users_and_attempts_are_audited(api: Api) -> None:
     alice = await api.user_token("alice")
     bob = await api.user_token("bob")
-    file_id, version_id = await api.upload(alice, b"alice's secret notes")
+    file_id, version_id = await api.upload(alice, b"alice's opaque ciphertext")
     content_path = f"/v1/files/{file_id}/versions/{version_id}/content"
 
     assert (await api.client.get(f"/v1/files/{file_id}", headers=api.auth(bob))).status_code == 404
@@ -110,7 +131,7 @@ async def test_files_are_invisible_to_other_users_and_attempts_are_audited(api: 
     assert bob_list["items"] == []
     assert len(await api.audit("authz.denied")) == 3  # the unknown id is not an authz event
     stored = await api.client.get(content_path, headers=api.auth(alice))
-    assert stored.content == b"alice's secret notes"
+    assert stored.content == b"alice's opaque ciphertext"
 
 
 async def test_file_endpoints_require_authentication(api: Api) -> None:
@@ -120,12 +141,13 @@ async def test_file_endpoints_require_authentication(api: Api) -> None:
 
 async def test_listing_is_paginated_with_a_cursor(api: Api) -> None:
     token = await api.user_token()
-    ids = [(await api.upload(token, b"data", name=f"f{i}"))[0] for i in range(3)]
+    ids = [(await api.upload(token, b"data"))[0] for _ in range(3)]
 
     first = (await api.client.get("/v1/files?limit=2", headers=api.auth(token))).json()
     assert [item["id"] for item in first["items"]] == ids[:2]
     assert first["next_after"] == ids[1]
     assert first["items"][0]["current_version"]["state"] == "committed"
+    assert first["items"][0]["current_version"]["wrapped_file_key"] is not None
 
     cursor = first["next_after"]
     second = (
@@ -204,7 +226,3 @@ async def test_a_missing_blob_is_reported_as_an_integrity_failure(api: Api) -> N
     assert response.status_code == 500
     events = await api.audit("integrity.mismatch")
     assert events[0][4]["reason"] == "blob_missing"
-
-
-async def test_envelope_helper_matches_what_the_api_decodes() -> None:
-    assert json.loads(base64.b64decode(envelope("a.txt"))) == {"name": "a.txt"}

@@ -27,8 +27,10 @@ def api_factory(migrated_database: Settings, tmp_path: Path) -> ApiFactory:
             "alembic_config_path": REPO_ROOT / "alembic.ini",
             "blob_root": tmp_path / "blobs",
             "allow_registration": True,
-            "allow_dev_plaintext_upload": True,
             "max_upload_bytes": 64 * 1024,
+            "kdf_min_time_cost": 1,
+            "kdf_min_memory_kib": 8,
+            "kdf_min_parallelism": 1,
             # Minimal Argon2 cost keeps the tests fast; production defaults live in Settings.
             "argon2_time_cost": 1,
             "argon2_memory_cost_kib": 8,

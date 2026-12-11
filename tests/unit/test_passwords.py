@@ -48,4 +48,4 @@ async def test_needs_rehash_detects_weaker_parameters(verifier: PasswordVerifier
 
 
 def test_scheme_identifier_matches_the_data_model() -> None:
-    assert AUTH_SCHEME == "argon2id-secret-v1"
+    assert AUTH_SCHEME == "argon2id-hkdf-v1"

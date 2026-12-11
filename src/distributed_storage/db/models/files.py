@@ -56,6 +56,11 @@ class FileVersion(Base):
         CheckConstraint(
             "state <> 'committed' OR committed_at IS NOT NULL", name="committed_has_timestamp"
         ),
+        CheckConstraint(
+            "metadata_format <> 'enc-v1' OR ("
+            "wrapped_file_key IS NOT NULL AND octet_length(wrapped_file_key) = 61)",
+            name="encrypted_has_wrapped_key",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -66,8 +71,10 @@ class FileVersion(Base):
     state: Mapped[str] = mapped_column(Text, server_default=text("'planned'"))
     # Ciphertext size in bytes (plaintext size in the Phase 1 development-only path).
     size_bytes: Mapped[int] = mapped_column(BigInteger)
-    # Opaque to the server. Phase 1 stores "dev-plain-v0" JSON; Phase 2 an encrypted envelope.
+    # Opaque to the server: an AES-256-GCM sealed envelope ("enc-v1"), and the file key sealed
+    # under the user's account key. Legacy Phase 1 rows ("dev-plain-v0") have no wrapped key.
     metadata_format: Mapped[str] = mapped_column(Text)
     metadata_envelope: Mapped[bytes] = mapped_column(LargeBinary)
+    wrapped_file_key: Mapped[bytes | None] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     committed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -1,13 +1,13 @@
 import json
 from collections import Counter
 
-from tests.integration.api.helpers import SECRET, Api
+from tests.integration.api.helpers import PASSWORD, Api
 
 
 async def test_each_security_relevant_action_produces_exactly_one_event(api: Api) -> None:
     alice_token = await api.user_token("alice")  # register + login
     bob_token = await api.user_token("bob")
-    await api.login(email="alice@example.com", secret="a-wrong-secret-value-123456")
+    await api.login(email="alice@example.com", password="a-wrong-password-value-123456")
 
     file_id, version_id = await api.upload(alice_token, b"audited bytes")  # created + stored
     content = f"/v1/files/{file_id}/versions/{version_id}/content"
@@ -43,7 +43,8 @@ async def test_each_security_relevant_action_produces_exactly_one_event(api: Api
 
 async def test_events_carry_request_ids_and_contain_no_secrets_or_emails(api: Api) -> None:
     token = await api.user_token()
-    await api.login(secret="another-wrong-secret-value-1")
+    await api.login(password="another-wrong-password-value-1")
+    auth_secret = api.last_auth_secret
     await api.upload(token, b"data")
 
     events = await api.audit()
@@ -52,13 +53,15 @@ async def test_events_carry_request_ids_and_contain_no_secrets_or_emails(api: Ap
         assert event[5], f"{event[0]} has no request id"
     serialised = json.dumps([event[4] for event in events])
     assert "@" not in serialised
-    assert SECRET not in serialised
+    assert PASSWORD not in serialised
+    assert auth_secret is not None
+    assert auth_secret not in serialised
     assert token not in serialised
 
 
 async def test_failed_logins_record_a_reason_but_not_the_attempted_secret(api: Api) -> None:
     await api.register()
-    await api.login(secret="another-wrong-secret-value-1")
+    await api.login(password="another-wrong-password-value-1")
     await api.login(email="ghost@example.com")
     reasons = [event[4]["reason"] for event in await api.audit("auth.login")]
     assert reasons == ["wrong_secret", "unknown_account"]

@@ -10,7 +10,10 @@ import asyncio
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
-AUTH_SCHEME = "argon2id-secret-v1"
+from distributed_storage.formats import AUTH_SCHEME
+
+__all__ = ["AUTH_SCHEME", "PasswordVerifier"]
+
 _DUMMY_SECRET = "dummy-secret-used-only-to-equalise-timing"  # noqa: S105
 
 

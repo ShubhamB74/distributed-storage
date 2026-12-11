@@ -1,4 +1,7 @@
-"""File metadata and development-only plaintext upload/download (ADR-0009 subset, D14, D18).
+"""File metadata and encrypted upload/download (ADR-0009 subset, D14, D18, D19-D21).
+
+The server stores opaque ciphertext, an opaque sealed metadata envelope and a wrapped file
+key; it never holds a key that can open any of them.
 
 Upload protocol (intent first): ``create_file`` writes the file, a ``planned`` version, stripe
 and placement in one transaction; ``store_content`` writes the blob outside any transaction and
@@ -15,6 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import select, tuple_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from distributed_storage.api.errors import ApiError, not_found
@@ -25,7 +29,6 @@ from distributed_storage.core.config import Settings
 from distributed_storage.db.models import File, FileVersion, ShardPlacement, Stripe
 from distributed_storage.files.body import read_limited
 from distributed_storage.files.schemas import (
-    METADATA_FORMAT_DEV,
     CreatedFileResponse,
     CreateFileRequest,
     FileListResponse,
@@ -68,6 +71,11 @@ def _version_out(version: FileVersion) -> VersionOut:
         size_bytes=version.size_bytes,
         metadata_format=version.metadata_format,
         metadata_envelope=encode_envelope(version.metadata_envelope),
+        wrapped_file_key=(
+            encode_envelope(version.wrapped_file_key)
+            if version.wrapped_file_key is not None
+            else None
+        ),
         created_at=version.created_at,
         committed_at=version.committed_at,
     )
@@ -107,19 +115,26 @@ class FileService:
         if node_row.state in (NodeState.DOWN.value, NodeState.RETIRED.value):
             raise _storage_unavailable()
 
-        file = File(owner_id=principal.user_id)
+        file = File(id=request.file_id, owner_id=principal.user_id)
         self._session.add(file)
-        await self._session.flush()
         version = FileVersion(
-            file_id=file.id,
+            id=request.version_id,
+            file_id=request.file_id,
             version_number=1,
             state="planned",
             size_bytes=request.size_bytes,
-            metadata_format=METADATA_FORMAT_DEV,
+            metadata_format=request.metadata_format,
             metadata_envelope=request.metadata_envelope,
+            wrapped_file_key=request.wrapped_file_key,
         )
         self._session.add(version)
-        await self._session.flush()
+        try:
+            await self._session.flush()
+        except IntegrityError:
+            await self._session.rollback()
+            raise ApiError(
+                409, "id_conflict", "that file or version id is already in use"
+            ) from None
         stripe = Stripe(
             file_version_id=version.id,
             stripe_index=0,

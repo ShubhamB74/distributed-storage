@@ -12,6 +12,8 @@ dependencies = [
     "alembic>=1.14",
     "argon2-cffi>=23.1",
     "pydantic-settings>=2.6",
+    "cryptography>=43.0",
+    "httpx>=0.27",
 ]
 
 [dependency-groups]

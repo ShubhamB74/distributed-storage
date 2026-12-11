@@ -1,33 +1,24 @@
-import base64
-import binascii
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-METADATA_FORMAT_DEV = "dev-plain-v0"
-MAX_METADATA_BYTES = 65536
-
-
-def _decode_base64(value: object) -> bytes:
-    if not isinstance(value, str):
-        raise ValueError("must be a base64 string")
-    try:
-        return base64.b64decode(value, validate=True)
-    except (binascii.Error, ValueError):
-        raise ValueError("must be valid base64") from None
-
-
-Base64Bytes = Annotated[bytes, BeforeValidator(_decode_base64)]
+from distributed_storage.api.types import SealedMetadataBytes, WrappedKeyBytes, encode_base64
 
 
 class CreateFileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    metadata_format: Literal["dev-plain-v0"]
-    # Opaque to the server: Phase 1 stores development-only plaintext JSON here.
-    metadata_envelope: Base64Bytes = Field(min_length=1, max_length=MAX_METADATA_BYTES)
+    # Client-generated so the ciphertext, wrapped key and metadata can bind to these IDs.
+    file_id: uuid.UUID
+    version_id: uuid.UUID
+    metadata_format: Literal["enc-v1"]
+    # AES-256-GCM sealed under the file key; opaque to the server.
+    metadata_envelope: SealedMetadataBytes
+    # The file key sealed under the user's account key; opaque to the server.
+    wrapped_file_key: WrappedKeyBytes
+    # Size in bytes of the ciphertext that will be uploaded.
     size_bytes: int = Field(ge=1)
 
 
@@ -46,6 +37,7 @@ class VersionOut(BaseModel):
     size_bytes: int
     metadata_format: str
     metadata_envelope: str
+    wrapped_file_key: str | None
     created_at: datetime
     committed_at: datetime | None
 
@@ -79,4 +71,4 @@ class StoredResponse(BaseModel):
 
 
 def encode_envelope(envelope: bytes) -> str:
-    return base64.b64encode(envelope).decode("ascii")
+    return encode_base64(envelope)

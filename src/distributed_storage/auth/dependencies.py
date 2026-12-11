@@ -32,7 +32,14 @@ def get_auth_service(request: Request, session: SessionDep, settings: SettingsDe
     state = request.app.state
     verifier: PasswordVerifier = state.password_verifier
     audit: AuditService = state.audit
-    return AuthService(session=session, settings=settings, verifier=verifier, audit=audit)
+    fake_salt_key: bytes = state.kdf_fake_salt_key
+    return AuthService(
+        session=session,
+        settings=settings,
+        verifier=verifier,
+        audit=audit,
+        fake_salt_key=fake_salt_key,
+    )
 
 
 PrincipalDep = Annotated[Principal, Depends(get_principal)]

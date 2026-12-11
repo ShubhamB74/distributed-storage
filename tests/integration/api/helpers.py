@@ -2,7 +2,9 @@
 
 import base64
 import json
-from dataclasses import dataclass
+import os
+import uuid
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -11,15 +13,32 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from distributed_storage.core.config import Settings
+from distributed_storage.sdk.crypto import (
+    DeviceKeys,
+    KdfParams,
+    derive_keys,
+    generate_device_keys,
+    new_key,
+    new_salt,
+    unwrap_account_key,
+    wrap_account_key,
+)
 from distributed_storage.storage.base import BlobInfo, NodeHealth, PutResult
 from distributed_storage.storage.errors import StorageUnavailableError
 from distributed_storage.storage.local import LocalBlobStorage
 
-SECRET = "integration-test-auth-secret-0123456789"
+PASSWORD = "integration-test-password-2026"
+# Minimal Argon2 cost keeps the tests fast; the server floors are lowered to match.
+FAST_KDF = KdfParams(time_cost=1, memory_kib=8, parallelism=1)
 
 
-def envelope(name: str = "note.txt") -> str:
-    return base64.b64encode(json.dumps({"name": name}).encode()).decode()
+def b64(value: bytes) -> str:
+    return base64.b64encode(value).decode("ascii")
+
+
+def dummy_sealed(length: int) -> bytes:
+    """Opaque bytes with a valid sealed-value shape (version byte 1): the server cannot tell."""
+    return b"\x01" + os.urandom(length - 1)
 
 
 @dataclass
@@ -28,25 +47,76 @@ class Api:
     app: FastAPI
     settings: Settings
     engine: AsyncEngine
+    device_keys: dict[str, DeviceKeys] = field(default_factory=dict)
+    account_keys: dict[str, bytes] = field(default_factory=dict)  # bearer token -> account key
+    last_auth_secret: str | None = None
 
     @staticmethod
     def auth(token: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {token}"}
 
+    def keys_for(self, device: str) -> DeviceKeys:
+        if device not in self.device_keys:
+            self.device_keys[device] = generate_device_keys()
+        return self.device_keys[device]
+
+    # -- accounts ---------------------------------------------------------------------------
+
+    def register_payload(
+        self, email: str = "alice@example.com", password: str = PASSWORD, kdf: KdfParams = FAST_KDF
+    ) -> dict[str, Any]:
+        salt = new_salt()
+        keys = derive_keys(password, salt, kdf)
+        self.last_auth_secret = keys.auth_secret
+        return {
+            "email": email,
+            "auth_secret": keys.auth_secret,
+            "kdf": {
+                "salt": b64(salt),
+                "time_cost": kdf.time_cost,
+                "memory_kib": kdf.memory_kib,
+                "parallelism": kdf.parallelism,
+            },
+            "wrapped_account_key": b64(wrap_account_key(keys.kek_root, new_key())),
+        }
+
     async def register(
-        self, email: str = "alice@example.com", secret: str = SECRET
+        self, email: str = "alice@example.com", password: str = PASSWORD, kdf: KdfParams = FAST_KDF
     ) -> httpx.Response:
         return await self.client.post(
-            "/v1/auth/register", json={"email": email, "auth_secret": secret}
+            "/v1/auth/register", json=self.register_payload(email, password, kdf)
         )
 
+    async def kdf_params(self, email: str) -> httpx.Response:
+        return await self.client.post("/v1/auth/kdf-params", json={"email": email})
+
     async def login(
-        self, email: str = "alice@example.com", secret: str = SECRET, device: str = "laptop"
+        self, email: str = "alice@example.com", password: str = PASSWORD, device: str = "laptop"
     ) -> httpx.Response:
-        return await self.client.post(
-            "/v1/auth/login",
-            json={"email": email, "auth_secret": secret, "device_name": device},
+        params = (await self.kdf_params(email)).json()
+        keys = derive_keys(
+            password,
+            base64.b64decode(params["salt"]),
+            KdfParams(params["time_cost"], params["memory_kib"], params["parallelism"]),
         )
+        self.last_auth_secret = keys.auth_secret
+        device_keys = self.keys_for(device)
+        response = await self.client.post(
+            "/v1/auth/login",
+            json={
+                "email": email,
+                "auth_secret": keys.auth_secret,
+                "device_name": device,
+                "ed25519_public_key": b64(device_keys.ed25519_public_bytes),
+                "x25519_public_key": b64(device_keys.x25519_public_bytes),
+            },
+        )
+        if response.status_code == 200:
+            body = response.json()
+            self.account_keys[body["access_token"]] = unwrap_account_key(
+                keys.kek_root, base64.b64decode(body["wrapped_account_key"])
+            )
+        return response
 
     async def user_token(self, name: str = "alice", device: str = "laptop") -> str:
         """Register ``name@example.com`` (if new) and log in; returns the bearer token."""
@@ -59,28 +129,46 @@ class Api:
         assert isinstance(token, str)
         return token
 
-    async def create_file(self, token: str, size: int, name: str = "note.txt") -> httpx.Response:
+    # -- files (the server treats everything below as opaque bytes) --------------------------
+
+    @staticmethod
+    def create_payload(
+        size: int,
+        *,
+        file_id: uuid.UUID | None = None,
+        version_id: uuid.UUID | None = None,
+        envelope: bytes | None = None,
+        wrapped_file_key: bytes | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "file_id": str(file_id or uuid.uuid4()),
+            "version_id": str(version_id or uuid.uuid4()),
+            "metadata_format": "enc-v1",
+            "metadata_envelope": b64(envelope if envelope is not None else dummy_sealed(40)),
+            "wrapped_file_key": b64(
+                wrapped_file_key if wrapped_file_key is not None else dummy_sealed(61)
+            ),
+            "size_bytes": size,
+        }
+
+    async def create_file(self, token: str, size: int, **overrides: Any) -> httpx.Response:
         return await self.client.post(
-            "/v1/files",
-            headers=self.auth(token),
-            json={
-                "metadata_format": "dev-plain-v0",
-                "metadata_envelope": envelope(name),
-                "size_bytes": size,
-            },
+            "/v1/files", headers=self.auth(token), json=self.create_payload(size, **overrides)
         )
 
     async def put_content(self, token: str, upload_path: str, data: bytes) -> httpx.Response:
         return await self.client.put(upload_path, headers=self.auth(token), content=data)
 
-    async def upload(self, token: str, data: bytes, name: str = "note.txt") -> tuple[str, str]:
-        """Create and upload a file; returns (file_id, version_id)."""
-        created = await self.create_file(token, len(data), name)
+    async def upload(self, token: str, data: bytes) -> tuple[str, str]:
+        """Create and upload opaque bytes (treated as ciphertext); returns (file_id, version_id)."""
+        created = await self.create_file(token, len(data))
         assert created.status_code == 201, created.text
         body = created.json()
         stored = await self.put_content(token, body["upload_path"], data)
         assert stored.status_code == 200, stored.text
         return str(body["file_id"]), str(body["version_id"])
+
+    # -- database ---------------------------------------------------------------------------
 
     async def sql(self, statement: str, **params: Any) -> list[tuple[Any, ...]]:
         async with self.engine.begin() as connection:

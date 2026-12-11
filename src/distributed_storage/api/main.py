@@ -6,6 +6,7 @@ so missing secrets stop the process immediately and imports stay side-effect fre
 """
 
 import logging
+import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -55,6 +56,18 @@ async def _startup_housekeeping(app: FastAPI, settings: Settings) -> None:
         logger.warning("temp_file_sweep_failed", exc_info=True)
 
 
+def _fake_salt_key(settings: Settings) -> bytes:
+    """Key for the deterministic fake KDF salts of unknown accounts (D24).
+
+    Required in prod. Elsewhere a random per-process key is used, so fake salts change when the
+    process restarts: acceptable for development, which is why prod demands a stable key.
+    """
+    if settings.kdf_fake_salt_key is not None:
+        return settings.kdf_fake_salt_key.get_secret_value().encode("utf-8")
+    logger.warning("kdf_fake_salt_key_not_set_using_random_key")
+    return secrets.token_bytes(32)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(
@@ -76,16 +89,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             parallelism=settings.argon2_parallelism,
         )
         app.state.audit = AuditService(session_factory)
+        app.state.kdf_fake_salt_key = _fake_salt_key(settings)
         app.state.storage_node = LocalBlobStorage(settings.blob_root)
         app.state.health_tracker = NodeHealthTracker(
             session_factory, settings.local_node_name, thresholds_from(settings)
         )
         await _startup_housekeeping(app, settings)
-        if settings.allow_dev_plaintext_upload:
-            logger.warning(
-                "dev_plaintext_upload_enabled",
-                extra={"note": "files are stored unencrypted: development only"},
-            )
         logger.info("service_started", extra={"version": __version__})
         try:
             yield
