@@ -8,6 +8,7 @@ for those secrets. A positive control proves the search can find data when it is
 import base64
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -30,12 +31,12 @@ EMAIL = "zk-user@example.com"
 def _needles(raw: list[bytes], text: list[str]) -> list[tuple[str, bytes]]:
     """(label, bytes) search terms: raw, hex (as PostgreSQL renders bytea) and base64 forms."""
     found: list[tuple[str, bytes]] = []
-    for index, value in enumerate(raw):
-        found.append((f"raw[{index}]", value))
-        found.append((f"hex[{index}]", value.hex().encode()))
-        found.append((f"b64[{index}]", base64.b64encode(value)))
-    for index, value in enumerate(text):
-        found.append((f"text[{index}]", value.encode()))
+    for index, raw_value in enumerate(raw):
+        found.append((f"raw[{index}]", raw_value))
+        found.append((f"hex[{index}]", raw_value.hex().encode()))
+        found.append((f"b64[{index}]", base64.b64encode(raw_value)))
+    for index, text_value in enumerate(text):
+        found.append((f"text[{index}]", text_value.encode()))
     return found
 
 
@@ -63,7 +64,7 @@ async def test_the_server_never_persists_or_receives_plaintext_or_keys(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     generated: list[bytes] = []
-    original = client_module.new_key
+    original: Callable[[], bytes] = client_module.__dict__["new_key"]
 
     def recording_new_key() -> bytes:
         key = original()

@@ -26,9 +26,9 @@ async def healthz() -> dict[str, str]:
     return {"status": "ok"}
 
 
-async def _check_database(engine: AsyncEngine, timeout: float) -> bool:
+async def _check_database(engine: AsyncEngine, timeout_seconds: float) -> bool:
     try:
-        async with asyncio.timeout(timeout), engine.connect() as conn:
+        async with asyncio.timeout(timeout_seconds), engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
     except Exception:
         logger.warning("readiness_database_check_failed", exc_info=True)
@@ -36,9 +36,11 @@ async def _check_database(engine: AsyncEngine, timeout: float) -> bool:
     return True
 
 
-async def _check_migrations(engine: AsyncEngine, expected_head: str, timeout: float) -> bool:
+async def _check_migrations(
+    engine: AsyncEngine, expected_head: str, timeout_seconds: float
+) -> bool:
     try:
-        async with asyncio.timeout(timeout), engine.connect() as conn:
+        async with asyncio.timeout(timeout_seconds), engine.connect() as conn:
             result = await conn.execute(text("SELECT version_num FROM alembic_version"))
             current = result.scalar_one_or_none()
     except Exception:
@@ -53,9 +55,9 @@ async def _check_migrations(engine: AsyncEngine, expected_head: str, timeout: fl
     return True
 
 
-async def _check_storage(node: StorageNode, timeout: float) -> bool:
+async def _check_storage(node: StorageNode, timeout_seconds: float) -> bool:
     try:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(timeout_seconds):
             health = await node.health()
     except Exception:
         logger.warning("readiness_storage_check_failed", exc_info=True)
@@ -71,11 +73,11 @@ async def readyz(request: Request) -> JSONResponse:
     expected_head: str = request.app.state.expected_migration_head
     node: StorageNode = request.app.state.storage_node
     tracker: NodeHealthTracker = request.app.state.health_tracker
-    timeout: float = request.app.state.settings.readiness_timeout
+    timeout_seconds: float = request.app.state.settings.readiness_timeout
 
-    database_ok = await _check_database(engine, timeout)
-    migrations_ok = database_ok and await _check_migrations(engine, expected_head, timeout)
-    storage_ok = await _check_storage(node, timeout)
+    database_ok = await _check_database(engine, timeout_seconds)
+    migrations_ok = database_ok and await _check_migrations(engine, expected_head, timeout_seconds)
+    storage_ok = await _check_storage(node, timeout_seconds)
     if migrations_ok:
         # Readiness probes double as passive health observations of the storage node.
         await tracker.observe(storage_ok)

@@ -90,6 +90,9 @@ def test_prod_rejects_short_password(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_prod_rejects_db_echo_and_debug_logging(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DISTRIBUTED_STORAGE_ENV", "prod")
     monkeypatch.setenv("DISTRIBUTED_STORAGE_DB_PASSWORD", SECRET)
+    monkeypatch.setenv(
+        "DISTRIBUTED_STORAGE_KDF_FAKE_SALT_KEY", "test-only-fake-salt-secret-key-32chars"
+    )
     monkeypatch.setenv("DISTRIBUTED_STORAGE_DB_ECHO", "true")
     with pytest.raises(ValidationError):
         Settings.load(_env_file=None)
@@ -102,6 +105,9 @@ def test_prod_rejects_db_echo_and_debug_logging(monkeypatch: pytest.MonkeyPatch)
 def test_prod_accepts_valid_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DISTRIBUTED_STORAGE_ENV", "prod")
     monkeypatch.setenv("DISTRIBUTED_STORAGE_DB_PASSWORD", SECRET)
+    monkeypatch.setenv(
+        "DISTRIBUTED_STORAGE_KDF_FAKE_SALT_KEY", "test-only-fake-salt-secret-key-32chars"
+    )
     loaded = Settings.load(_env_file=None)
     assert loaded.env is Environment.PROD
     assert loaded.is_prod

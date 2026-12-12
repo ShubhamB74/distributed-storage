@@ -11,4 +11,4 @@ def lockout_seconds(
     if failed_count < max_failures:
         return 0
     exponent = min(failed_count - max_failures, 30)
-    return min(base_seconds * (2**exponent), max_seconds)
+    return min(base_seconds * (1 << exponent), max_seconds)
